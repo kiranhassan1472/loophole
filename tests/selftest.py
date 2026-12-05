@@ -6460,8 +6460,7 @@ class TestFixtures(unittest.TestCase):
                       '# loophalt:ignore=SEC001\n')
             tmp.write('AUTH_TOKEN = "sk-live-abcdef1234567890"  '
                       '# loophalt:ignore\n')
-            # issue #144: the bare ignore above now silences the
-            # next line too, so the control line sits two lines below it
+            # the control line sits two lines below the bare ignore
             tmp.write('\n')
             tmp.write('CLIENT_SECRET = "sk-live-abcdef1234567890"\n')
             path = tmp.name
@@ -6518,6 +6517,43 @@ class TestFixtures(unittest.TestCase):
                              "did not silence line 10")
         finally:
             os.unlink(path)
+
+    def test_trailing_suppression_does_not_leak(self):
+        """Issue #578: a trailing loophalt:ignore comment silences its
+        own line only; the same rule on the next line still fires.
+        A standalone comment above a finding still suppresses it."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        cases = [
+            (".py", "CMD002",
+             'import os\n'                                          # 1
+             'os.system(input("x"))  # loophalt:ignore CMD002\n'    # 2 off
+             'os.system(input("y"))\n'                              # 3 fires
+             'os.system(input("z"))  # loophalt:ignore CMD002\n'    # 4 off
+             'os.system(input("w"))  # loophalt:ignore CMD002\n'    # 5 off
+             'os.system(input("v"))\n'                              # 6 fires
+             '# loophalt:ignore CMD002\n'                           # 7
+             'os.system(input("u"))\n'),                            # 8 off
+            (".js", "EVAL001",
+             'eval(a); // loophalt:ignore EVAL001\n'                # 1 off
+             'eval(req.query.b);\n'                                 # 2 fires
+             '// loophalt:ignore EVAL001\n'                         # 3
+             'eval(req.query.c);\n'),                               # 4 off
+        ]
+        for suffix, rule, source in cases:
+            with tempfile.NamedTemporaryFile(
+                    suffix=suffix, mode="w", delete=False) as tmp:
+                tmp.write(source)
+                path = tmp.name
+            try:
+                lines = sorted(f.line for f in loophalt.scan_file(path)
+                               if f.rule_id == rule)
+            finally:
+                os.unlink(path)
+            expected = [3, 6] if suffix == ".py" else [2]
+            self.assertEqual(
+                lines, expected,
+                f"trailing {rule} suppression leaked in {suffix} file")
 
     def test_config_file(self):
         """A .loophalt.json can disable rules, override severities and
@@ -8835,16 +8871,20 @@ class TestCache(unittest.TestCase):
         (issues #467 and #361), and to 27 when CRLF002 was
         added for PHP mail() header injection (issue #486), and to 28
         when EXC001 was ported to C# (issue #592), and to 29 when
-        CRY007 was ported to PHP (issue #589); the
+        CRY007 was ported to PHP (issue #589), and to 30 when a
+        trailing suppression comment stopped silencing the next
+        line's finding (issue #578); the
         version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 29,
-                         "CACHE_VERSION must be 29 after the CRY007 PHP port "
-                         "(issue #589) landed on top of the EXC001 C# port "
-                         "(issue #592), CRLF002 (issue #486), the HDR001 C# "
-                         "port (issue #467) and the EXC001 Go port (#361)")
+        self.assertEqual(loophalt.CACHE_VERSION, 30,
+                         "CACHE_VERSION must be 30 after the trailing "
+                         "suppression fix (issue #578) landed on top of "
+                         "the CRY007 PHP port (issue #589), the EXC001 C# "
+                         "port (issue #592), CRLF002 (issue #486), the "
+                         "HDR001 C# port (issue #467) and the EXC001 Go "
+                         "port (#361)")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
