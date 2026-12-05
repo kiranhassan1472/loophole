@@ -110,7 +110,10 @@ VERSION = "1.4.0"
 # catch blocks are now reported and caches need rescanning.
 # v29: CRY007 now checks PHP files (issue #589), so previously silent
 # password_hash() calls with a low cost are now reported.
-CACHE_VERSION = 29
+# v30: a trailing suppression comment no longer silences the next
+# line's finding (issue #578), so previously hidden findings are
+# now reported and caches need rescanning.
+CACHE_VERSION = 30
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -13474,7 +13477,10 @@ def write_rules_json(out_path):
 # A suppression comment may also sit on the line immediately ABOVE the
 # finding (eslint disable-next-line style, issue #144): it silences the
 # next line only, with the same id-list semantics, and stacks with a
-# same-line comment (either one suppresses).
+# same-line comment (either one suppresses). The above-line form must
+# be a comment-only line: a trailing comment on a code line is the
+# same-line form for that line only and must not leak onto the next
+# line (issue #578).
 # ---------------------------------------------------------------------------
 
 _SKIP_RE = re.compile(r"loophalt\s*:\s*(?:skip|ignore)\b(.*)",
@@ -13500,6 +13506,22 @@ def _suppressed(line, rule_id):
     if not ids:
         return True  # free-text reason only ("ignore, because ...")
     return rule_id.upper() in ids
+
+
+# What may precede the marker on a comment-only line: nothing but a
+# comment opener (#, //, /*, *, <!--, --, ;, %). Any code before the
+# marker makes it a trailing comment, which covers its own line only.
+_COMMENT_ONLY_PREFIX_RE = re.compile(
+    r"^\s*(?:#+|//+|/\*+|\*+|<!--|--+|;+|%+)?\s*$")
+
+
+def _suppressed_above(line, rule_id):
+    """True when the line above a finding is a comment-only
+    suppression line covering this rule (issue #144/#578)."""
+    m = _SKIP_RE.search(line)
+    if not m or not _COMMENT_ONLY_PREFIX_RE.match(line[:m.start()]):
+        return False
+    return _suppressed(line, rule_id)
 
 
 # ---------------------------------------------------------------------------
@@ -14019,14 +14041,17 @@ def scan_lines(path, lang, lines, config=None):
             f.severity = overrides[f.rule_id]
             f._threshold_severity = f.severity
     # honor inline suppressions:  # loophalt: skip  /  loophalt:ignore ID
-    # on the finding's own line, or on the line immediately above it
-    # (eslint disable-next-line style, issue #144). The two forms stack
-    # (either one suppresses), and a comment above a non-finding line
-    # only reaches the next line, so it never leaks two lines down.
+    # on the finding's own line, or as a comment-only line immediately
+    # above it (eslint disable-next-line style, issue #144). The two
+    # forms stack (either one suppresses). A trailing comment covers
+    # its own line only (issue #578), and a comment above a
+    # non-finding line only reaches the next line, so neither form
+    # leaks onto a later line.
     findings = [f for f in findings
                 if not _suppressed(lines[f.line - 1], f.rule_id)
                 and not (f.line > 1
-                         and _suppressed(lines[f.line - 2], f.rule_id))]
+                         and _suppressed_above(lines[f.line - 2],
+                                               f.rule_id))]
     findings.sort(key=lambda f: (SEV_ORDER[f.severity], f.path, f.line))
     return findings
 
